@@ -348,3 +348,62 @@ Sprite Lit: 플래시도 조명을 받는다· 어두우면 HDR
 3. `EdgeColor` HDR Intensity `3` 설정 이유**
     일반 색상(Intensity 1)을 사용하면 2D 조명이 닿지 않는 어두운 그림자 구역에서 몬스터가 죽을 때 경계선이 어둡게 묻혀 소멸 효과가 잘 보이지 않습니다. HDR 모드의 `Intensity`를 `3`으로 높여 어두운 환경에서도 주황빛 불꽃 경계가 스스로 밝게 발광하도록 구성했습니다.
 
+
+
+
+
+## 12주차 간단문제 풀기
+
+
+# 12주차 과제 — 전투 이펙트 1종 제작 및 Profiler 성능 측정
+
+## 1. 제작 이펙트 개요
+- **이펙트명:** `FX_FrostNova` (빙결 충격파)
+- **구성 방식:** 절차적 셰이더(`SG_MagicCircle`) 기반 바닥 룬 링 + `Particle System` 얼음 파편 버스트의 2층 구조
+- **기획 의도:** 텍스처 메모리 사용 없이 절차적 셰이더로 회전·맥동하는 마법진 충격파를 표현하고, 단발성 `Burst` 파티클로 타격 순간의 파편 비산을 결합해 시인성과 성능을 동시에 확보함.
+
+---
+
+## 2. 세부 설정값 (Inspector)
+
+### ① 바닥 충격파 링 (`FrostRing` — 절차적 셰이더 `SG_MagicCircle`)
+| 속성 (Property) | 설정값 | 역할 |
+| :--- | :--- | :--- |
+| **Shader / Material** | `SG_MagicCircle` / `M_FrostRing` | 텍스처 0장 기반 극좌표(Polar Coordinates) 절차적 셰이더 |
+| **Color** | `#4DD2FF` (하늘색) | 빙결 속성 발광 색상 |
+| **RingRadius / RingWidth** | `0.8` / `0.08` | 외곽 링 반지름 및 두께 |
+| **Spokes** | `12` | 12마디로 분할된 룬 패턴 생성 (`Step` 노드) |
+| **Speed / PulseSpeed** | `3.0` / `4.0` | 초당 회전 속도 및 `Sine → Remap(0.4~1.0)` 맥동 주기 |
+
+### ② 얼음 파편 비산 (`IceShards` — `Particle System`)
+| 모듈 | 항목 | 설정값 | 역할 |
+| :--- | :--- | :--- | :--- |
+| **Main** | Duration / Looping | `0.5` / `Off` | 1회성 폭발 연출 후 자동 종료 |
+| **Main** | Start Lifetime | `0.4` | 파편이 짧고 날카롭게 사라지도록 수명 제한 |
+| **Main** | Start Speed / Size | `4.0` / `0.15` | 중심에서 외곽으로 빠르게 퍼지는 작은 얼음 조각 |
+| **Main** | Start Color | `#A6E9FF` | 밝은 빙결 파편 톤 |
+| **Emission** | Rate over Time | `0` | 지속 방출 제거 |
+| **Emission** | Bursts | `Time: 0.000 / Count: 25` | 생성 즉시 25개 입자를 한 번에 방출 |
+| **Shape** | Shape / Radius | `Circle` / `0.2` | 2D 평면 전방위(360°) 방사형 확산 |
+
+---
+
+## 3. Profiler 성능 측정 결과 (`#6` 기준)
+
+유니티 Profiler (`Window → Analysis → Profiler`)에서 이펙트 생성 및 파티클 갱신 시점(스파이크 프레임)의 CPU 시간과 메모리 할당(`GC Alloc`)을 측정함.
+
+| 측정 항목 | 측정 수치 (스파이크 프레임 기준) | 세부 내역 및 분석 |
+| :--- | :--- | :--- |
+| **CPU Active Time** | `6.821 ms` (60 FPS 목표 `16.67 ms` 이내) | 전체 프레임 처리 시간 안정권 유지 |
+| **GPU Time** | `1.465 ms` | 텍스처 샘플링 없는 절차적 셰이더 사용으로 GPU 부하 최소화 |
+| **이펙트 생성 비용 (`Instantiate.Copy`)** | `1.614 ms` | 프리팹 인스턴스화 순간 발생하는 일시적 CPU 스파이크 |
+| **파티클 갱신 비용 (`ParticleSystem.UpdateJob`)** | `0.583 ms` | 워커 스레드 잡(Job) 병렬 처리로 메인 스레드 부하 분산 |
+| **GC 할당량 (`CG2 Spawn FX`)** | `2.6 KB` (`2,640 B`) | 매 폭발마다 `Instantiate` 호출 시 발생하는 힙 메모리 할당 |
+| **GC Collect** | `0.000 ms` | 측정 구간 내 가비지 컬렉션 프레임 드롭 미발생 |
+
+---
+
+## 4. 성능 고찰 및 최적화 결론
+1. **절차적 셰이더의 이점:** `SG_MagicCircle`은 외부 텍스처 없이 수학 연산(`Polar Coordinates`, `Smoothstep`, `Step`, `Sine`)만으로 12마디 회전·맥동 링을 렌더링하여 텍스처 메모리 점유(`0장`)와 GPU 부하(`1.465 ms`)를 크게 낮춤.
+2. **파티클 수명과 동시 입자 수 관리:** `Rate over Time`을 `0`으로 두고 `Burst(25개)`와 짧은 수명(`0.4초`)을 조합해 불필요한 잔존 파티클 누적(`ParticleSystem.UpdateJob` 부하)을 방지함.
+3. **`GC Alloc` 개선 방향:** 단일 재생에서는 `6.821 ms`로 쾌적하지만, 다수의 적이 동시에 폭발할 경우 `Instantiate`로 인한 `2.6 KB`의 반복적인 `GC Alloc`과 `Instantiate.Copy(1.614 ms)` 스파이크가 누적되므로 실전에서는 **오브젝트 풀링(`ObjectPool`)**을 적용해 `GC Alloc`을 최소화해야 함.
